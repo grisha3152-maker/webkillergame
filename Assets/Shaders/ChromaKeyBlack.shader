@@ -5,8 +5,9 @@ Shader "GhostClicker/ChromaKeyBlack"
         _MainTex ("Sprite Texture", 2D) = "white" {}
         _VideoTex ("Video Texture", 2D) = "black" {}
         _Color ("Tint", Color) = (1,1,1,1)
-        _KeyThreshold ("Key Threshold", Range(0, 1)) = 0.12
-        _KeySoftness ("Key Softness", Range(0.001, 0.5)) = 0.05
+        // Near-pure black only: 0.12 keyed out the dark hoodie on writing.mp4/webm.
+        _KeyThreshold ("Key Threshold", Range(0, 1)) = 0.02
+        _KeySoftness ("Key Softness", Range(0.001, 0.5)) = 0.02
     }
 
     SubShader

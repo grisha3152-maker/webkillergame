@@ -11,6 +11,8 @@ using UnityEngine.Video;
 ///
 /// Plate is a SpriteRenderer (not Mesh quad): URP Renderer2D does not draw MeshRenderer,
 /// so a 3D quad left the carve sprite hidden with nothing visible in the room.
+/// Key threshold must stay near-pure-black (≈0.02): 0.12 keyed out the dark hoodie.
+/// Sorting stays above ShadowManager corner blobs (order 4–5).
 /// </summary>
 [DisallowMultipleComponent]
 public class TypingVideoHero : MonoBehaviour
@@ -24,6 +26,17 @@ public class TypingVideoHero : MonoBehaviour
     const int RenderHeight = 704;
     const float PrepareTimeoutSeconds = 12f;
     const int MaxPrepareAttempts = 4;
+    /// <summary>
+    /// Above corner ShadowManager blobs (4–5) and room (0); below hand (12) / combo (40).
+    /// heroSprite.sortingOrder+1 left the plate under shadows so the desk looked empty.
+    /// </summary>
+    const int PlateSortingOrder = 6;
+    /// <summary>
+    /// writing.mp4/webm is keyed on near-pure black. Threshold 0.12 ate the dark hoodie
+    /// (hero-back luma ≈0.09) so only monitor glow survived — hero looked missing.
+    /// </summary>
+    const float KeyThreshold = 0.02f;
+    const float KeySoftness = 0.02f;
 
     SpriteRenderer heroSprite;
     Animator heroAnimator;
@@ -34,6 +47,7 @@ public class TypingVideoHero : MonoBehaviour
     SpriteRenderer plateRenderer;
     GameObject plate;
     Material runtimeMaterial;
+    MaterialPropertyBlock plateProps;
     Texture2D plateSpriteTex;
     Sprite plateSprite;
 
@@ -77,12 +91,14 @@ public class TypingVideoHero : MonoBehaviour
 
     void LateUpdate()
     {
-        // Keep carve Animator/SpriteRenderer from winning while video owns the pose.
-        if (!ownsTypingPose || suspended || stopped) return;
+        // Keep carve Animator/SpriteRenderer from winning only once the plate is actually up.
+        // Hiding carve during prepare left an empty desk for many seconds.
+        if (!ownsTypingPose || suspended || stopped || !ready) return;
         if (heroSprite != null && heroSprite.enabled)
             heroSprite.enabled = false;
         if (heroAnimator != null && heroAnimator.enabled)
             heroAnimator.enabled = false;
+        BindVideoTexture();
     }
 
     void OnDestroy()
@@ -163,8 +179,8 @@ public class TypingVideoHero : MonoBehaviour
             yield break;
         }
 
-        // File + plate exist → claim pose so carve sheet cannot keep driving gameplay.
-        ClaimTypingPose();
+        // Plate exists, but keep carve visible until the first keyed frame is ready.
+        // Claiming early hid the hero for the whole prepare window.
 
         int attempts = 0;
         bool prepared = false;
@@ -219,8 +235,9 @@ public class TypingVideoHero : MonoBehaviour
         }
 
         ready = true;
-        HideCarveSpriteAndAnimator();
+        ClaimTypingPose();
         SyncSortingAndSize();
+        BindVideoTexture();
         if (plate != null)
             plate.SetActive(true);
 
@@ -268,6 +285,10 @@ public class TypingVideoHero : MonoBehaviour
 
         runtimeMaterial = sourceMat != null ? new Material(sourceMat) : new Material(shader);
         runtimeMaterial.name = "ChromaKeyWritingRuntime";
+        // Pure-black key only — do not inherit the purple carve tint (darkens hoodie under threshold).
+        runtimeMaterial.color = Color.white;
+        runtimeMaterial.SetFloat("_KeyThreshold", KeyThreshold);
+        runtimeMaterial.SetFloat("_KeySoftness", KeySoftness);
 
         target = new RenderTexture(RenderWidth, RenderHeight, 0, RenderTextureFormat.ARGB32)
         {
@@ -306,7 +327,9 @@ public class TypingVideoHero : MonoBehaviour
         plateRenderer.sharedMaterial = runtimeMaterial;
         plateRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         plateRenderer.receiveShadows = false;
+        plateProps = new MaterialPropertyBlock();
         SyncSortingAndSize();
+        BindVideoTexture();
 
         video = gameObject.AddComponent<VideoPlayer>();
         video.playOnAwake = false;
@@ -327,11 +350,9 @@ public class TypingVideoHero : MonoBehaviour
 
         if (heroSprite != null)
         {
-            // Sit just above the carve sprite in case it flickers back on.
             plateRenderer.sortingLayerID = heroSprite.sortingLayerID;
-            plateRenderer.sortingOrder = heroSprite.sortingOrder + 1;
-            if (runtimeMaterial != null)
-                runtimeMaterial.color = heroSprite.color;
+            // Fixed order above corner shadows; +1 on carve (often 0) sat under ShadowManager.
+            plateRenderer.sortingOrder = Mathf.Max(heroSprite.sortingOrder + 1, PlateSortingOrder);
             plateRenderer.color = Color.white;
 
             if (heroSprite.sprite != null)
@@ -340,11 +361,34 @@ public class TypingVideoHero : MonoBehaviour
                 return;
             }
         }
+        else
+        {
+            plateRenderer.sortingOrder = PlateSortingOrder;
+        }
 
         // Fallback: Writing crop at PPU=2 → 596×336, FlipX like SampleScene Player (pivot 0,0).
         plate.transform.localPosition = new Vector3(-298f, 168f, 0f);
         plate.transform.localRotation = Quaternion.identity;
         plate.transform.localScale = new Vector3(596f, 336f, 1f);
+    }
+
+    /// <summary>
+    /// Re-assert _VideoTex on the SpriteRenderer MPB so URP 2D cannot drop the RT binding.
+    /// </summary>
+    void BindVideoTexture()
+    {
+        if (plateRenderer == null || target == null || runtimeMaterial == null) return;
+        runtimeMaterial.SetTexture("_VideoTex", target);
+        runtimeMaterial.SetFloat("_KeyThreshold", KeyThreshold);
+        runtimeMaterial.SetFloat("_KeySoftness", KeySoftness);
+        if (plateProps == null)
+            plateProps = new MaterialPropertyBlock();
+        plateRenderer.GetPropertyBlock(plateProps);
+        plateProps.SetTexture("_VideoTex", target);
+        plateProps.SetFloat("_KeyThreshold", KeyThreshold);
+        plateProps.SetFloat("_KeySoftness", KeySoftness);
+        plateProps.SetColor("_Color", Color.white);
+        plateRenderer.SetPropertyBlock(plateProps);
     }
 
     /// <summary>
