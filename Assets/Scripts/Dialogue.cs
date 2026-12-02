@@ -15,6 +15,7 @@ using UnityEngine.UI;
 /// Игнор по таймеру: −25 к отношениям / закрытие контакта, без исходящей «I'm busy».
 /// forcedHit на открытие E не ставится (ответов нет).
 /// Бормотание под ГГ — при открытии телефона с непрочитанными (последний unread 1–9), ~1с после E.
+/// Debug: } (Shift+]) форсирует показ телефона до первого пинга — не сюжетный прогресс.
 /// </summary>
 public class Dialogue : MonoBehaviour
 {
@@ -98,6 +99,8 @@ public class Dialogue : MonoBehaviour
     Coroutine pendingMutter;
     Coroutine aliveHoldRoutine;
     bool panelOpen;
+    /// <summary>Debug-чит }: телефон доступен до первого пинга / истории (не сюжетный флаг).</summary>
+    bool debugPhoneUnlocked;
     /// <summary>Есть неотвеченный пинг (таймер игнора ещё тикает).</summary>
     bool pendingIgnore;
     bool timingStarted;
@@ -131,8 +134,9 @@ public class Dialogue : MonoBehaviour
     /// <summary>Есть активное входящее (вкладка / таймер игнора).</summary>
     public bool HasActiveMessage => active != null;
 
-    /// <summary>Можно открыть телефон: активный пинг, история или непрочитанные.</summary>
-    public bool CanOpenPhone => active != null || history.Count > 0 || unread.Count > 0;
+    /// <summary>Можно открыть телефон: активный пинг, история, непрочитанные или debug-чит }.</summary>
+    public bool CanOpenPhone =>
+        debugPhoneUnlocked || active != null || history.Count > 0 || unread.Count > 0;
 
     /// <summary>Ответов нет — forcedHit с телефона никогда не выставляется.</summary>
     public bool LastReplyForcedHit { get; private set; }
@@ -259,15 +263,29 @@ public class Dialogue : MonoBehaviour
         }
 
         bool pressedE = false;
+        bool pressedPhoneCheat = false;
         var keyboard = Keyboard.current;
-        if (keyboard != null && keyboard.eKey.wasPressedThisFrame)
-            pressedE = true;
+        if (keyboard != null)
+        {
+            if (keyboard.eKey.wasPressedThisFrame)
+                pressedE = true;
+            // } на QWERTY/ЙЦУКЕН = Shift + RightBracket (клавиша ] / ъ).
+            if (keyboard.rightBracketKey.wasPressedThisFrame
+                && (keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed))
+                pressedPhoneCheat = true;
+        }
 #if ENABLE_LEGACY_INPUT_MANAGER
         else if (Input.GetKeyDown(KeyCode.E))
             pressedE = true;
+        if (Input.inputString.IndexOf('}') >= 0)
+            pressedPhoneCheat = true;
 #endif
 
-        // E: открыть/закрыть телефон. Без пинга/истории/unread — ничего.
+        // Debug }: форс-показ телефона до знакомства (обходит гейт CanOpenPhone).
+        if (pressedPhoneCheat)
+            ForceRevealPhoneCheat();
+
+        // E: открыть/закрыть телефон. Без пинга/истории/unread — ничего (кроме debug-чита).
         if (pressedE)
             TogglePhone();
 
@@ -300,28 +318,54 @@ public class Dialogue : MonoBehaviour
 
         panelOpen = !panelOpen;
         if (panelOpen)
-        {
-            // Снимок unread → счётчики; список контактов остаётся из history после mark-read.
-            BeginInboxSession();
-            string who = active != null ? active.id : "inbox";
-            Debug.Log(
-                $"Dialogue: E → телефон открыт ({who}, unreadSession={openInbox.Count}, history={history.Count}, contacts={CountInboxBlocks()})");
-            // После phone-chat-persist контакты живут в history: mark-read чистит unread,
-            // поэтому триггер не должен зависеть только от openInbox (см. ShouldArmAliveEnding).
-            TryStartAliveEndingHold();
-            MutterForLatestUnreadThenMarkRead();
-            scrollBlocks = Mathf.Max(0, CountInboxBlocks() - VisibleInboxBlocks);
-        }
+            OpenPhonePanel("E");
         else
-        {
-            CancelAliveEndingHold();
-            openInbox.Clear();
-            scrollBlocks = 0;
-            Debug.Log("Dialogue: E → телефон закрыт");
-        }
+            ClosePhonePanel();
         // Открытие E только чтение — forcedHit / MessageReplied не вызываем.
         LastReplyForcedHit = false;
         Refresh();
+    }
+
+    /// <summary>
+    /// Debug-чит }: обойти гейт «телефон ещё не известен» и показать панель.
+    /// Не трогает пинги/history/relations; после обычного открытия флоу тот же.
+    /// </summary>
+    void ForceRevealPhoneCheat()
+    {
+        debugPhoneUnlocked = true;
+        if (panelOpen)
+        {
+            Debug.Log("Dialogue: } → телефон уже открыт (debug unlock активен)");
+            Refresh();
+            return;
+        }
+
+        panelOpen = true;
+        OpenPhonePanel("}");
+        LastReplyForcedHit = false;
+        Refresh();
+    }
+
+    void OpenPhonePanel(string reason)
+    {
+        // Снимок unread → счётчики; список контактов остаётся из history после mark-read.
+        BeginInboxSession();
+        string who = active != null ? active.id : "inbox";
+        Debug.Log(
+            $"Dialogue: {reason} → телефон открыт ({who}, unreadSession={openInbox.Count}, history={history.Count}, contacts={CountInboxBlocks()}, debugUnlock={debugPhoneUnlocked})");
+        // После phone-chat-persist контакты живут в history: mark-read чистит unread,
+        // поэтому триггер не должен зависеть только от openInbox (см. ShouldArmAliveEnding).
+        TryStartAliveEndingHold();
+        MutterForLatestUnreadThenMarkRead();
+        scrollBlocks = Mathf.Max(0, CountInboxBlocks() - VisibleInboxBlocks);
+    }
+
+    void ClosePhonePanel()
+    {
+        CancelAliveEndingHold();
+        openInbox.Clear();
+        scrollBlocks = 0;
+        Debug.Log("Dialogue: E → телефон закрыт");
     }
 
     /// <summary>EN/RU текст финального пинга Лева (id или язык данных).</summary>
