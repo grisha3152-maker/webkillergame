@@ -8,6 +8,9 @@ using UnityEngine.Video;
 /// (WebM VP8 preferred for Linux; MP4 fallback). Soft-fails back to SpriteRenderer
 /// + Animator only when the video file is truly missing — not on prepare hiccups.
 /// Starts after desk-ready so wake-desk still poses stay on the sprite path.
+///
+/// Plate is a SpriteRenderer (not Mesh quad): URP Renderer2D does not draw MeshRenderer,
+/// so a 3D quad left the carve sprite hidden with nothing visible in the room.
 /// </summary>
 [DisallowMultipleComponent]
 public class TypingVideoHero : MonoBehaviour
@@ -20,6 +23,7 @@ public class TypingVideoHero : MonoBehaviour
     const int RenderWidth = 1280;
     const int RenderHeight = 704;
     const float PrepareTimeoutSeconds = 12f;
+    const int MaxPrepareAttempts = 4;
 
     SpriteRenderer heroSprite;
     Animator heroAnimator;
@@ -27,9 +31,11 @@ public class TypingVideoHero : MonoBehaviour
 
     VideoPlayer video;
     RenderTexture target;
-    MeshRenderer plateRenderer;
+    SpriteRenderer plateRenderer;
     GameObject plate;
     Material runtimeMaterial;
+    Texture2D plateSpriteTex;
+    Sprite plateSprite;
 
     bool beginRequested;
     bool ready;
@@ -150,18 +156,21 @@ public class TypingVideoHero : MonoBehaviour
             yield break;
         }
 
-        // File exists → claim pose immediately so carve sheet cannot keep driving gameplay.
-        ClaimTypingPose();
-
         if (!BuildPlate(resolvedUrl))
         {
-            Debug.LogError("TypingVideoHero: failed to build chromakey plate — carve sprite stays hidden (file present).");
+            Debug.LogError("TypingVideoHero: failed to build chromakey plate — keeping carve sprite.");
+            RestoreCarveFallback();
             yield break;
         }
 
+        // File + plate exist → claim pose so carve sheet cannot keep driving gameplay.
+        ClaimTypingPose();
+
+        int attempts = 0;
         bool prepared = false;
-        while (!stopped && !prepared)
+        while (!stopped && !prepared && attempts < MaxPrepareAttempts)
         {
+            attempts++;
             video.errorReceived -= OnVideoError;
             video.errorReceived += OnVideoError;
             video.Prepare();
@@ -183,7 +192,7 @@ public class TypingVideoHero : MonoBehaviour
 
             Debug.LogWarning(
                 "TypingVideoHero: prepare timed out for " + resolvedUrl +
-                " — retrying (soft-fail only if file missing).");
+                " — retrying (soft-fail only if file missing / attempts exhausted).");
             if (video != null)
             {
                 video.Stop();
@@ -197,8 +206,17 @@ public class TypingVideoHero : MonoBehaviour
             yield return null;
         }
 
+        if (stopped) yield break;
+
         if (video == null || !video.isPrepared)
+        {
+            Debug.LogError(
+                "TypingVideoHero: video prepare failed after " + attempts +
+                " attempts — restoring carve sprite.");
+            RestoreCarveFallback();
+            CleanupPartial();
             yield break;
+        }
 
         ready = true;
         HideCarveSpriteAndAnimator();
@@ -219,6 +237,18 @@ public class TypingVideoHero : MonoBehaviour
     {
         ownsTypingPose = true;
         HideCarveSpriteAndAnimator();
+    }
+
+    void RestoreCarveFallback()
+    {
+        ownsTypingPose = false;
+        ready = false;
+        if (plate != null)
+            plate.SetActive(false);
+        if (heroSprite != null)
+            heroSprite.enabled = spriteWasEnabled;
+        if (heroAnimator != null)
+            heroAnimator.enabled = true;
     }
 
     void HideCarveSpriteAndAnimator()
@@ -246,19 +276,33 @@ public class TypingVideoHero : MonoBehaviour
             wrapMode = TextureWrapMode.Clamp
         };
         target.Create();
-        runtimeMaterial.mainTexture = target;
+        // SpriteRenderer overwrites _MainTex with the sprite; drive chromakey from _VideoTex.
+        runtimeMaterial.SetTexture("_VideoTex", target);
         runtimeMaterial.SetTexture("_MainTex", target);
 
-        plate = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        plate.name = "WritingChromakeyPlate";
+        plate = new GameObject("WritingChromakeyPlate");
         plate.transform.SetParent(transform, false);
         plate.SetActive(false);
 
-        var col = plate.GetComponent<Collider>();
-        if (col != null)
-            Destroy(col);
+        // Unit-sized white sprite: geometry/UVs only; pixels come from _VideoTex.
+        plateSpriteTex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
+        {
+            name = "WritingPlateSpriteTex",
+            filterMode = FilterMode.Point,
+            wrapMode = TextureWrapMode.Clamp,
+            hideFlags = HideFlags.HideAndDontSave
+        };
+        plateSpriteTex.SetPixels(new[] { Color.white, Color.white, Color.white, Color.white });
+        plateSpriteTex.Apply(false, true);
+        plateSprite = Sprite.Create(
+            plateSpriteTex,
+            new Rect(0f, 0f, 2f, 2f),
+            new Vector2(0.5f, 0.5f),
+            2f);
+        plateSprite.name = "WritingPlateSprite";
 
-        plateRenderer = plate.GetComponent<MeshRenderer>();
+        plateRenderer = plate.AddComponent<SpriteRenderer>();
+        plateRenderer.sprite = plateSprite;
         plateRenderer.sharedMaterial = runtimeMaterial;
         plateRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         plateRenderer.receiveShadows = false;
@@ -288,6 +332,7 @@ public class TypingVideoHero : MonoBehaviour
             plateRenderer.sortingOrder = heroSprite.sortingOrder + 1;
             if (runtimeMaterial != null)
                 runtimeMaterial.color = heroSprite.color;
+            plateRenderer.color = Color.white;
 
             if (heroSprite.sprite != null)
             {
@@ -339,6 +384,16 @@ public class TypingVideoHero : MonoBehaviour
             Destroy(plate);
             plate = null;
             plateRenderer = null;
+        }
+        if (plateSprite != null)
+        {
+            Destroy(plateSprite);
+            plateSprite = null;
+        }
+        if (plateSpriteTex != null)
+        {
+            Destroy(plateSpriteTex);
+            plateSpriteTex = null;
         }
         if (runtimeMaterial != null)
         {

@@ -357,26 +357,29 @@ public class Monster : MonoBehaviour
     }
 
     /// <summary>
-    /// URP 2D Sprite-Unlit — цвет букв без Global Light.
-    /// Resources mat надёжнее Shader.Find (stripping / Sprites/Default в URP 2D → невидимые буквы).
+    /// Project-local unlit (GhostClicker/ComboLetterUnlit): URP Sprite-Unlit GUID / Shader.Find
+    /// часто ломается в Renderer2D → буквы Z/X/C невидимы при Lit/global light.
     /// </summary>
     static Material ComboUnlitMaterial()
     {
         if (s_comboUnlitMaterial != null) return s_comboUnlitMaterial;
 
         Material fromResources = Resources.Load<Material>("Materials/ComboLetterUnlit");
-        if (fromResources != null)
+        if (fromResources != null && fromResources.shader != null
+            && fromResources.shader.name != "Hidden/InternalErrorShader")
         {
             s_comboUnlitMaterial = fromResources;
             return s_comboUnlitMaterial;
         }
 
-        Shader shader = Shader.Find("Universal Render Pipeline/2D/Sprite-Unlit-Default");
+        Shader shader = Shader.Find("GhostClicker/ComboLetterUnlit");
+        if (shader == null)
+            shader = Shader.Find("Universal Render Pipeline/2D/Sprite-Unlit-Default");
         if (shader == null)
             shader = Shader.Find("Universal Render Pipeline/2D/Sprite-Unlit");
         if (shader == null)
         {
-            Debug.LogWarning("Monster: нет URP Sprite-Unlit — буквы комбо могут быть невидимы.");
+            Debug.LogWarning("Monster: нет GhostClicker/ComboLetterUnlit — буквы комбо могут быть невидимы.");
             return null;
         }
 
