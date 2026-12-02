@@ -2,7 +2,8 @@ Shader "GhostClicker/ChromaKeyBlack"
 {
     Properties
     {
-        _MainTex ("Texture", 2D) = "white" {}
+        _MainTex ("Sprite Texture", 2D) = "white" {}
+        _VideoTex ("Video Texture", 2D) = "black" {}
         _Color ("Tint", Color) = (1,1,1,1)
         _KeyThreshold ("Key Threshold", Range(0, 1)) = 0.12
         _KeySoftness ("Key Softness", Range(0.001, 0.5)) = 0.05
@@ -44,8 +45,11 @@ Shader "GhostClicker/ChromaKeyBlack"
                 float4 color : COLOR;
             };
 
+            // SpriteRenderer binds the sprite into _MainTex; sample the VideoPlayer RT from _VideoTex.
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            sampler2D _VideoTex;
+            float4 _VideoTex_ST;
             fixed4 _Color;
             float _KeyThreshold;
             float _KeySoftness;
@@ -54,14 +58,14 @@ Shader "GhostClicker/ChromaKeyBlack"
             {
                 v2f o;
                 o.vertex = UnityObjectToClipPos(v.vertex);
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.uv = TRANSFORM_TEX(v.uv, _VideoTex);
                 o.color = v.color * _Color;
                 return o;
             }
 
             fixed4 frag(v2f i) : SV_Target
             {
-                fixed4 c = tex2D(_MainTex, i.uv) * i.color;
+                fixed4 c = tex2D(_VideoTex, i.uv) * i.color;
                 // Luma of near-black chroma key (writing plate background).
                 float luma = dot(c.rgb, float3(0.299, 0.587, 0.114));
                 float alpha = smoothstep(_KeyThreshold, _KeyThreshold + _KeySoftness, luma);
