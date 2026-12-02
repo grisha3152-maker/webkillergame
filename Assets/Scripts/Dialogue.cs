@@ -10,7 +10,7 @@ using UnityEngine.UI;
 /// <summary>
 /// Телефон: пинги из dialogue.json по at (сек после посадки).
 /// ГГ никогда не отвечает текстом — только чтение входящих (ignore-only).
-/// E открывает спрайт телефона; внутри экрана — список Messages (без аватаров).
+/// E открывает спрайт телефона; внутри экрана — Messages: карточки (фон+имя Bold+текст+время).
 /// Контакты из history (не пустеют после прочтения); справа время или missed.
 /// Игнор по таймеру: −25 к отношениям / закрытие контакта, без исходящей «I'm busy».
 /// forcedHit на открытие E не ставится (ответов нет).
@@ -34,31 +34,37 @@ public class Dialogue : MonoBehaviour
     const float ScreenInsetR = 0.114f;
     const float ScreenInsetT = 0.078f;
     const float ScreenInsetB = 0.078f;
-    /// <summary>
-    /// Число '-' в разделителе (= целевая ширина строки имени+meta в em-гифенах m5x7).
-    /// При InboxFontSize=36 и боковых inset 4px ≈ заполняет body до правого края экрана.
-    /// </summary>
-    const int InboxLineWidth = 22;
     const int VisibleInboxBlocks = 3;
-    /// <summary>Кегль списка чатов — крупный m5x7 (было 22, слишком мелко на светлом списке).</summary>
-    const int InboxFontSize = 36;
+    /// <summary>Кегль имени контакта (m5x7).</summary>
+    const int NameFontSize = 32;
+    /// <summary>Кегль превью сообщения.</summary>
+    const int PreviewFontSize = 28;
+    /// <summary>Кегль времени / missed справа.</summary>
+    const int TimeFontSize = 20;
     /// <summary>Заголовок «Messages» в шапке.</summary>
     const int HeaderFontSize = 30;
     /// <summary>Подсказка [E] close.</summary>
     const int FooterFontSize = 22;
+    /// <summary>Макс. длина превью в символах (одна строка в карточке).</summary>
+    const int PreviewMaxChars = 22;
     /// <summary>Высота шапки Messages (px в reference resolution панели).</summary>
     const float HeaderBarHeight = 44f;
+    /// <summary>Высота карточки сообщения (LayoutElement).</summary>
+    const float MessageRowHeight = 92f;
+    /// <summary>Spacing Vertical Layout Group между карточками.</summary>
+    const float MessageRowSpacing = 8f;
     /// <summary>Игровые часы: 21:00 + playTime (поздний вечер за столом).</summary>
     const int ClockBaseHour = 21;
 
-    // Палитра списка Messages (как в messages-ui-ref): muted blue-gray шапка, светлый фон.
-    static readonly Color ScreenBgColor = new Color(0.94f, 0.94f, 0.95f, 1f);
+    // Палитра: белый экран, muted blue-gray шапка, светло-серые карточки сообщений.
+    static readonly Color ScreenBgColor = Color.white;
     static readonly Color HeaderBarColor = new Color(0.38f, 0.44f, 0.50f, 1f);
     static readonly Color HeaderTitleColor = new Color(0.96f, 0.97f, 0.98f, 1f);
+    static readonly Color MessageBgColor = new Color(0.86f, 0.86f, 0.88f, 0.45f);
     static readonly Color NameTextColor = new Color(0.18f, 0.20f, 0.24f, 1f);
     static readonly Color PreviewTextColor = new Color(0.42f, 0.44f, 0.48f, 1f);
-    static readonly Color MetaTextColor = new Color(0.45f, 0.48f, 0.52f, 1f);
-    static readonly Color DividerColor = new Color(0.78f, 0.80f, 0.82f, 1f);
+    /// <summary>~#888 — время / missed в правом углу карточки.</summary>
+    static readonly Color TimeTextColor = new Color(0.533f, 0.533f, 0.533f, 1f);
     static readonly Color FooterHintColor = new Color(0.50f, 0.54f, 0.58f, 1f);
 
     [SerializeField] TextAsset dialogueJson;
@@ -106,11 +112,15 @@ public class Dialogue : MonoBehaviour
 
     RectTransform panel;
     RectTransform screenArea;
+    RectTransform inboxList;
     Text headerTitle;
-    Text body;
     Text footer;
     Text tab;
     AudioSource notify;
+    /// <summary>Пул карточек сообщений (фон + имя + текст + время).</summary>
+    readonly List<MessageRowView> messageRows = new List<MessageRowView>();
+    /// <summary>Скрытый runtime-шаблон строки; клонируется в пул.</summary>
+    GameObject messageRowTemplate;
     static Sprite uiWhiteSprite;
 
     /// <summary>
@@ -788,7 +798,7 @@ public class Dialogue : MonoBehaviour
         if (panel != null) panel.gameObject.SetActive(showPanel);
         if (!showPanel) return;
 
-        body.text = BuildInboxText();
+        RebuildInboxRows();
         int blocks = CountInboxBlocks();
         footer.text = blocks > VisibleInboxBlocks
             ? "↑↓ scroll  ·  [E] close"
@@ -818,48 +828,59 @@ public class Dialogue : MonoBehaviour
     }
 
     /// <summary>
-    /// Список Messages: имя слева, время или missed справа, превью под именем, разделители.
-    /// Без аватаров. Контакты из history; missed — только openInbox сессии.
+    /// Список Messages: каждая строка — отдельный контейнер (Image + имя Bold + превью + время справа).
+    /// Контакты из history; missed — только openInbox сессии. Без статус-бара / аватаров.
     /// </summary>
-    string BuildInboxText()
+    void RebuildInboxRows()
     {
         List<InboxBlock> blocks = BuildInboxBlocks();
-        if (blocks.Count == 0) return string.Empty;
-
         int maxScroll = Mathf.Max(0, blocks.Count - VisibleInboxBlocks);
         scrollBlocks = Mathf.Clamp(scrollBlocks, 0, maxScroll);
         int start = scrollBlocks;
         int end = Mathf.Min(blocks.Count, start + VisibleInboxBlocks);
+        int visible = Mathf.Max(0, end - start);
 
-        var builder = new System.Text.StringBuilder();
-        // ASCII-разделитель: m5x7 без box-drawing; цвет через rich text.
-        string sep = ColorTag(DividerColor, new string('-', InboxLineWidth));
+        EnsureMessageRowPool(visible);
 
-        for (int i = start; i < end; i++)
+        for (int i = 0; i < messageRows.Count; i++)
         {
-            InboxBlock block = blocks[i];
-            string title = ContactTitle(block.contact);
-            string right = FormatRowMeta(block.missed, block.clockSeconds);
-            builder.Append(FormatColoredNameLine(title, right));
-            builder.Append('\n');
-            builder.Append(ColorTag(PreviewTextColor, PreviewLine(block.text ?? string.Empty)));
-            if (i < end - 1)
+            MessageRowView row = messageRows[i];
+            if (i >= visible)
             {
-                builder.Append('\n');
-                builder.Append(sep);
-                builder.Append('\n');
+                row.root.SetActive(false);
+                continue;
             }
-        }
 
-        return builder.ToString();
+            InboxBlock block = blocks[start + i];
+            row.root.SetActive(true);
+            if (row.nameText != null)
+                row.nameText.text = ContactTitle(block.contact);
+            if (row.previewText != null)
+                row.previewText.text = PreviewLine(block.text ?? string.Empty);
+            if (row.timeText != null)
+                row.timeText.text = FormatRowMeta(block.missed, block.clockSeconds);
+        }
+    }
+
+    /// <summary>Добираем пул карточек из runtime-шаблона.</summary>
+    void EnsureMessageRowPool(int needed)
+    {
+        if (messageRowTemplate == null || inboxList == null) return;
+        while (messageRows.Count < needed)
+        {
+            GameObject go = Instantiate(messageRowTemplate, inboxList, false);
+            go.name = "MessageRow_" + messageRows.Count;
+            go.SetActive(true);
+            messageRows.Add(BindMessageRow(go));
+        }
     }
 
     /// <summary>Одна строка превью; длинные реплики обрезаем, чтобы не лезли за безель.</summary>
     static string PreviewLine(string text)
     {
         if (string.IsNullOrEmpty(text)) return string.Empty;
-        if (text.Length <= InboxLineWidth) return text;
-        int keep = Mathf.Max(1, InboxLineWidth - 2);
+        if (text.Length <= PreviewMaxChars) return text;
+        int keep = Mathf.Max(1, PreviewMaxChars - 2);
         return text.Substring(0, keep) + "..";
     }
 
@@ -940,75 +961,6 @@ public class Dialogue : MonoBehaviour
         int h = (total / 3600) % 24;
         int m = (total / 60) % 60;
         return h.ToString() + ":" + m.ToString("00");
-    }
-
-    /// <summary>
-    /// Имя слева + meta (missed/время) у правого края строки.
-    /// Pad по advance m5x7 (пробел уже «-»), а не по числу символов — иначе цифра
-    /// липнет к имени, а разделитель короче экрана.
-    /// </summary>
-    static string FormatColoredNameLine(string title, string right)
-    {
-        string left = title ?? string.Empty;
-        string meta = right ?? string.Empty;
-        if (string.IsNullOrEmpty(meta))
-            return ColorTag(NameTextColor, left);
-
-        float target = MeasureM5x7Width(new string('-', InboxLineWidth), InboxFontSize);
-        float leftW = MeasureM5x7Width(left, InboxFontSize);
-        float metaW = MeasureM5x7Width(meta, InboxFontSize);
-        float spaceW = Mathf.Max(1f, MeasureM5x7Width(" ", InboxFontSize));
-
-        // Если имя+meta шире цели — укоротить имя (часы «21:05» / длинные имена).
-        if (leftW + spaceW + metaW > target)
-        {
-            while (left.Length > 1
-                   && MeasureM5x7Width(left, InboxFontSize) + spaceW + metaW > target)
-                left = left.Substring(0, left.Length - 1);
-            leftW = MeasureM5x7Width(left, InboxFontSize);
-        }
-
-        // Добираем пробелы до ширины разделителя (лёгкий overshoot < 1 space ок —
-        // body HorizontalOverflow=Overflow, иначе missed переносится).
-        int pad = 1;
-        while (leftW + (pad + 1) * spaceW + metaW < target)
-            pad++;
-        if (leftW + pad * spaceW + metaW < target)
-            pad++;
-
-        return ColorTag(NameTextColor, left)
-               + new string(' ', pad)
-               + ColorTag(MetaTextColor, meta);
-    }
-
-    /// <summary>Ширина строки в px UI при кегле size (advance m5x7 / fallback em).</summary>
-    static float MeasureM5x7Width(string text, int size)
-    {
-        if (string.IsNullOrEmpty(text) || size <= 0) return 0f;
-        Font font = PixelFonts.M5x7;
-        if (font == null) return text.Length * size * 0.375f;
-
-        font.RequestCharactersInTexture(text, size, FontStyle.Normal);
-        float width = 0f;
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            if (font.GetCharacterInfo(c, out CharacterInfo info, size, FontStyle.Normal))
-                width += info.advance;
-            else
-            {
-                // Fallback по метрикам ttf: space 320, hyphen/digit 384, M/m 512 / 1024em.
-                if (c == ' ') width += size * (320f / 1024f);
-                else if (c == 'M' || c == 'm' || c == 'W' || c == 'w') width += size * 0.5f;
-                else width += size * (384f / 1024f);
-            }
-        }
-        return width;
-    }
-
-    static string ColorTag(Color c, string text)
-    {
-        return "<color=#" + ColorUtility.ToHtmlStringRGB(c) + ">" + text + "</color>";
     }
 
     void InitRelationDefaults()
@@ -1151,7 +1103,7 @@ public class Dialogue : MonoBehaviour
         // Клип: UI не рисуется поверх безеля/комнаты.
         screenGo.AddComponent<RectMask2D>();
 
-        // Светлый фон списка Messages (корпус phone.png снаружи).
+        // Белый фон экрана Messages (синяя пиксельная рамка phone.png снаружи).
         var screenBg = screenGo.AddComponent<Image>();
         screenBg.sprite = UiWhiteSprite();
         screenBg.type = Image.Type.Simple;
@@ -1180,17 +1132,22 @@ public class Dialogue : MonoBehaviour
         headerTitle.horizontalOverflow = HorizontalWrapMode.Overflow;
         headerTitle.verticalOverflow = VerticalWrapMode.Truncate;
 
-        // Список чатов под шапкой: имя | время/missed, превью, разделители. Без аватаров.
-        // Боковые 4px — строка/разделитель доходят до правого края контента экрана.
-        body = MakeText(screenArea, "InboxBody", InboxFontSize, TextAnchor.UpperLeft);
-        Stretch(body.rectTransform, 4f, HeaderBarHeight + 4f, 4f, 36f);
-        body.color = NameTextColor;
-        body.supportRichText = true;
-        // Overflow: pad до ширины '-' не должен переносить missed на следующую строку.
-        body.horizontalOverflow = HorizontalWrapMode.Overflow;
-        body.verticalOverflow = VerticalWrapMode.Truncate;
-        body.lineSpacing = 1.02f;
-        body.resizeTextForBestFit = false;
+        // Список карточек сообщений: Vertical Layout Group + Spacing. Без статус-бара/иконок.
+        var listGo = new GameObject("InboxList");
+        listGo.transform.SetParent(screenArea, false);
+        inboxList = listGo.AddComponent<RectTransform>();
+        Stretch(inboxList, 6f, HeaderBarHeight + 6f, 6f, 36f);
+        var listLayout = listGo.AddComponent<VerticalLayoutGroup>();
+        listLayout.spacing = MessageRowSpacing;
+        listLayout.padding = new RectOffset(0, 0, 0, 0);
+        listLayout.childAlignment = TextAnchor.UpperCenter;
+        listLayout.childControlWidth = true;
+        listLayout.childControlHeight = true;
+        listLayout.childForceExpandWidth = true;
+        listLayout.childForceExpandHeight = false;
+
+        messageRowTemplate = BuildMessageRowTemplate(listGo.transform);
+        messageRowTemplate.SetActive(false);
 
         footer = MakeText(screenArea, "Footer", FooterFontSize, TextAnchor.LowerCenter);
         var footerRect = footer.rectTransform;
@@ -1206,7 +1163,7 @@ public class Dialogue : MonoBehaviour
         panel.gameObject.SetActive(false);
     }
 
-    /// <summary>1×1 белый спрайт для Image (фон экрана / шапка).</summary>
+    /// <summary>1×1 белый спрайт для Image (фон экрана / шапка / карточки).</summary>
     static Sprite UiWhiteSprite()
     {
         if (uiWhiteSprite != null) return uiWhiteSprite;
@@ -1239,6 +1196,93 @@ public class Dialogue : MonoBehaviour
             new Rect(0f, 0f, tex.width, tex.height),
             new Vector2(0.5f, 0.5f),
             100f);
+    }
+
+    /// <summary>
+    /// Runtime-шаблон карточки: фон Image + имя (Bold) + превью + время справа.
+    /// Клонируется в пул; оригинал остаётся скрытым под InboxList.
+    /// </summary>
+    GameObject BuildMessageRowTemplate(Transform parent)
+    {
+        var root = new GameObject("MessageRowTemplate");
+        root.transform.SetParent(parent, false);
+        var rootRect = root.AddComponent<RectTransform>();
+        rootRect.sizeDelta = new Vector2(0f, MessageRowHeight);
+
+        var bg = root.AddComponent<Image>();
+        bg.sprite = UiWhiteSprite();
+        bg.type = Image.Type.Simple;
+        bg.color = MessageBgColor;
+        bg.raycastTarget = false;
+
+        var layout = root.AddComponent<LayoutElement>();
+        layout.minHeight = MessageRowHeight;
+        layout.preferredHeight = MessageRowHeight;
+        layout.flexibleWidth = 1f;
+
+        var vlg = root.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(10, 10, 8, 8);
+        vlg.spacing = 2f;
+        vlg.childAlignment = TextAnchor.UpperLeft;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        // Строка имени + времени.
+        var headerGo = new GameObject("RowHeader");
+        headerGo.transform.SetParent(root.transform, false);
+        headerGo.AddComponent<RectTransform>();
+        var headerLe = headerGo.AddComponent<LayoutElement>();
+        headerLe.minHeight = NameFontSize + 4f;
+        headerLe.preferredHeight = NameFontSize + 4f;
+        var hlg = headerGo.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 6f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        // Имя растягивается (flexibleWidth), время держит preferredWidth справа.
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = true;
+
+        Text nameText = MakeText(headerGo.transform, "Name", NameFontSize, TextAnchor.MiddleLeft);
+        nameText.fontStyle = FontStyle.Bold;
+        nameText.color = NameTextColor;
+        nameText.horizontalOverflow = HorizontalWrapMode.Overflow;
+        nameText.verticalOverflow = VerticalWrapMode.Truncate;
+        var nameLe = nameText.gameObject.AddComponent<LayoutElement>();
+        nameLe.flexibleWidth = 1f;
+        nameLe.minWidth = 40f;
+
+        Text timeText = MakeText(headerGo.transform, "Time", TimeFontSize, TextAnchor.MiddleRight);
+        timeText.color = TimeTextColor;
+        timeText.horizontalOverflow = HorizontalWrapMode.Overflow;
+        timeText.verticalOverflow = VerticalWrapMode.Truncate;
+        var timeLe = timeText.gameObject.AddComponent<LayoutElement>();
+        timeLe.flexibleWidth = 0f;
+        timeLe.preferredWidth = 72f;
+        timeLe.minWidth = 48f;
+
+        Text previewText = MakeText(root.transform, "Preview", PreviewFontSize, TextAnchor.UpperLeft);
+        previewText.color = PreviewTextColor;
+        previewText.horizontalOverflow = HorizontalWrapMode.Overflow;
+        previewText.verticalOverflow = VerticalWrapMode.Truncate;
+        var previewLe = previewText.gameObject.AddComponent<LayoutElement>();
+        previewLe.minHeight = PreviewFontSize + 4f;
+        previewLe.preferredHeight = PreviewFontSize + 4f;
+        previewLe.flexibleWidth = 1f;
+
+        return root;
+    }
+
+    static MessageRowView BindMessageRow(GameObject root)
+    {
+        var view = new MessageRowView { root = root };
+        Transform t = root.transform;
+        view.nameText = t.Find("RowHeader/Name")?.GetComponent<Text>();
+        view.timeText = t.Find("RowHeader/Time")?.GetComponent<Text>();
+        view.previewText = t.Find("Preview")?.GetComponent<Text>();
+        return view;
     }
 
     static Text MakeText(Transform parent, string name, int size, TextAnchor anchor)
@@ -1308,6 +1352,15 @@ public class Dialogue : MonoBehaviour
         public string text;
         public float clockSeconds;
         public int missed;
+    }
+
+    /// <summary>Ссылки на элементы одной карточки сообщения в списке.</summary>
+    class MessageRowView
+    {
+        public GameObject root;
+        public Text nameText;
+        public Text previewText;
+        public Text timeText;
     }
 
     [Serializable]
